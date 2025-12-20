@@ -4,14 +4,17 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.db.models import Document, DocumentSummary, Paragraph, ProcessingStatus
+from app.db.models import Document, DocumentSummary, DocumentEntity, Paragraph, ParagraphEntity, ProcessingStatus
 from app.services.text_extraction import extract_text, TextExtractionError
 from app.services.chunking import split_into_paragraphs
 from app.services.embeddings import get_embeddings_service, EmbeddingGenerationError
-from app.services.summarization import get_summarization_service
+from app.services.metadata_extraction import get_metadata_extraction_service, MetadataExtractionError
+from app.services.ner import get_ner_service
 from app.utils.file_storage import get_file_storage
+from app.config import get_settings
 
 logger = logging.getLogger(__name__)
+settings = get_settings()
 
 
 class DocumentProcessingError(Exception):
@@ -25,7 +28,8 @@ class DocumentProcessor:
     def __init__(self):
         """Initialize document processor with required services."""
         self.embeddings_service = get_embeddings_service()
-        self.summarization_service = get_summarization_service()
+        self.metadata_service = get_metadata_extraction_service()
+        self.ner_service = get_ner_service()
         self.file_storage = get_file_storage()
 
     def process_document(self, document_id: UUID, db: Session):
@@ -49,6 +53,7 @@ class DocumentProcessor:
         try:
             # Update status to PROCESSING
             document.processing_status = ProcessingStatus.PROCESSING
+            document.processing_step = "Extracting text"
             document.error_message = None
             db.commit()
 
@@ -62,41 +67,94 @@ class DocumentProcessor:
 
             logger.info(f"Extracted {len(text)} characters")
 
-            # Step 2: Generate summary
-            logger.info(f"Step 2: Generating summary for {document.original_filename}")
-            summary_text = self.summarization_service.generate_summary(
-                text=text,
-                filename=document.original_filename
-            )
-            logger.info(f"Generated summary: {len(summary_text)} characters")
+            # Step 2: Extract structured metadata
+            document.processing_step = "Extracting metadata"
+            db.commit()
+            logger.info(f"Step 2: Extracting metadata for {document.original_filename}")
+            try:
+                metadata = self.metadata_service.extract_metadata(
+                    text=text,
+                    filename=document.original_filename
+                )
+                logger.info(
+                    f"Extracted metadata - Title: '{metadata['title']}', "
+                    f"Date: {metadata['date']}, Description length: {len(metadata['description'])}"
+                )
+            except MetadataExtractionError as e:
+                error_msg = f"Metadata extraction failed: {str(e)}"
+                logger.error(error_msg)
+                document.processing_status = ProcessingStatus.ERROR
+                document.error_message = error_msg
+                db.commit()
+                raise DocumentProcessingError(error_msg)
 
-            # Step 3: Embed summary
+            # Step 3: Embed summary (for search)
             logger.info(f"Step 3: Embedding summary")
-            summary_embedding = self.embeddings_service.embed_text(summary_text)
+            summary_embedding = self.embeddings_service.embed_text(metadata['summary'])
 
-            # Save summary to database
+            # Save structured metadata to database
             summary = DocumentSummary(
                 document_id=document.id,
-                summary_text=summary_text,
+                document_date=metadata['date'],
+                title=metadata['title'],
+                description=metadata['description'],
+                summary=metadata['summary'],
                 embedding=summary_embedding,
-                model=self.summarization_service.model
+                model=self.metadata_service.model
             )
             db.add(summary)
             db.commit()
-            logger.info(f"Saved summary for document {document_id}")
+            logger.info(f"Saved structured metadata for document {document_id}")
 
-            # Step 4: Split into paragraphs
-            logger.info(f"Step 4: Splitting text into paragraphs")
+            # Step 4: Extract document-level entities
+            document.processing_step = "Extracting named entities"
+            db.commit()
+            logger.info(f"Step 4: Extracting entities from full document")
+            # Use min_frequency from config for document-level entities
+            doc_entities = self.ner_service.extract_entities(
+                text,
+                min_frequency=settings.ner_min_frequency
+            )
+            logger.info(f"Found {len(doc_entities)} unique entities in document")
+
+            # Save document entities
+            for (entity_text, entity_type), frequency in doc_entities.items():
+                entity = DocumentEntity(
+                    document_id=document.id,
+                    entity_text=entity_text,
+                    entity_type=entity_type,
+                    frequency=frequency
+                )
+                db.add(entity)
+            db.commit()
+            logger.info(f"Saved {len(doc_entities)} entities for document {document_id}")
+
+            # Step 5: Split into paragraphs
+            logger.info(f"Step 5: Splitting text into paragraphs")
             chunks = split_into_paragraphs(text)
             logger.info(f"Created {len(chunks)} paragraph chunks")
 
-            # Step 5: Embed paragraphs in batches
-            logger.info(f"Step 5: Embedding {len(chunks)} paragraphs")
+            # Step 6: Extract paragraph-level entities and embed paragraphs
+            logger.info(f"Step 6: Extracting entities from paragraphs and embedding")
             chunk_texts = [chunk.text for chunk in chunks]
+
+            # Extract entities from each paragraph
+            # Use min_frequency=1 for paragraphs (no filtering) since they're smaller chunks
+            paragraph_entities_list = []
+            for i, chunk_text in enumerate(chunk_texts):
+                entities = self.ner_service.extract_entities(chunk_text, min_frequency=1)
+                paragraph_entities_list.append(entities)
+
+            total_paragraph_entities = sum(len(entities) for entities in paragraph_entities_list)
+            logger.info(f"Found {total_paragraph_entities} unique entities across all paragraphs")
+
+            # Embed paragraphs in batches
+            document.processing_step = "Generating embeddings"
+            db.commit()
             embeddings = self.embeddings_service.embed_batch(chunk_texts)
 
-            # Step 6: Save paragraphs to database
-            logger.info(f"Step 6: Saving {len(chunks)} paragraphs to database")
+            # Step 7: Save paragraphs and their entities to database
+            logger.info(f"Step 7: Saving {len(chunks)} paragraphs and entities to database")
             paragraphs = []
             for chunk, embedding in zip(chunks, embeddings):
                 paragraph = Paragraph(
@@ -109,11 +167,30 @@ class DocumentProcessor:
                 paragraphs.append(paragraph)
 
             db.add_all(paragraphs)
+            db.flush()  # Flush to get paragraph IDs
+
+            # Now save paragraph entities
+            all_paragraph_entities = []
+            for paragraph, entities in zip(paragraphs, paragraph_entities_list):
+                for (entity_text, entity_type), frequency in entities.items():
+                    entity = ParagraphEntity(
+                        paragraph_id=paragraph.id,
+                        entity_text=entity_text,
+                        entity_type=entity_type,
+                        frequency=frequency
+                    )
+                    all_paragraph_entities.append(entity)
+
+            db.add_all(all_paragraph_entities)
             db.commit()
-            logger.info(f"Saved {len(paragraphs)} paragraphs for document {document_id}")
+            logger.info(
+                f"Saved {len(paragraphs)} paragraphs and "
+                f"{len(all_paragraph_entities)} paragraph entities for document {document_id}"
+            )
 
             # Update status to COMPLETED
             document.processing_status = ProcessingStatus.COMPLETED
+            document.processing_step = None  # Clear step when completed
             db.commit()
 
             logger.info(f"Successfully processed document {document_id}: {document.original_filename}")
@@ -122,6 +199,7 @@ class DocumentProcessor:
             error_msg = f"Text extraction failed: {str(e)}"
             logger.error(error_msg)
             document.processing_status = ProcessingStatus.ERROR
+            document.processing_step = None  # Clear step on error
             document.error_message = error_msg
             db.commit()
             raise DocumentProcessingError(error_msg)
@@ -130,6 +208,7 @@ class DocumentProcessor:
             error_msg = f"Embedding generation failed: {str(e)}. This is usually an OpenAI API issue."
             logger.error(f"Embedding error for document {document_id}: {e}", exc_info=True)
             document.processing_status = ProcessingStatus.ERROR
+            document.processing_step = None  # Clear step on error
             document.error_message = error_msg
             db.commit()
             raise DocumentProcessingError(error_msg)
@@ -138,6 +217,7 @@ class DocumentProcessor:
             error_msg = f"Processing failed: {str(e)}"
             logger.error(f"Error processing document {document_id}: {e}", exc_info=True)
             document.processing_status = ProcessingStatus.ERROR
+            document.processing_step = None  # Clear step on error
             document.error_message = error_msg
             db.commit()
             raise DocumentProcessingError(error_msg)

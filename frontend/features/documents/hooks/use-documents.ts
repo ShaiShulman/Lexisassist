@@ -42,7 +42,7 @@ export function useUploadDocument(caseId: string) {
   const [uploadProgress, setUploadProgress] = useState(0);
 
   const mutation = useMutation({
-    mutationFn: (file: File) => documentsApi.upload(caseId, file, setUploadProgress),
+    mutationFn: (files: File[]) => documentsApi.upload(caseId, files, setUploadProgress),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['documents', caseId] });
       queryClient.invalidateQueries({ queryKey: ['cases', caseId] });

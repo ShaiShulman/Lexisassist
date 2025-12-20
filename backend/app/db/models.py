@@ -64,6 +64,9 @@ class Document(Base):
     processing_status: Mapped[ProcessingStatus] = mapped_column(
         Enum(ProcessingStatus), default=ProcessingStatus.PENDING, nullable=False
     )
+    processing_step: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )  # Current processing step (e.g., "Extracting text", "Running OCR", "Extracting entities")
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, nullable=False
@@ -80,6 +83,9 @@ class Document(Base):
     paragraphs: Mapped[List["Paragraph"]] = relationship(
         "Paragraph", back_populates="document", cascade="all, delete-orphan"
     )
+    entities: Mapped[List["DocumentEntity"]] = relationship(
+        "DocumentEntity", back_populates="document", cascade="all, delete-orphan"
+    )
     citations: Mapped[List["QueryCitation"]] = relationship(
         "QueryCitation", back_populates="document", cascade="all, delete-orphan"
     )
@@ -91,7 +97,7 @@ class Document(Base):
 
 
 class DocumentSummary(Base):
-    """Document summary with embedding for hybrid search."""
+    """Document summary with structured metadata and embedding for hybrid search."""
     __tablename__ = "document_summaries"
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -101,7 +107,12 @@ class DocumentSummary(Base):
         UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"),
         nullable=False, unique=True
     )
-    summary_text: Mapped[str] = mapped_column(Text, nullable=False)
+    # Structured metadata fields
+    document_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    # Embedding for description-based search
     embedding: Mapped[Vector] = mapped_column(Vector(1536), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False, default="gpt-4o")
     created_at: Mapped[datetime] = mapped_column(
@@ -145,6 +156,9 @@ class Paragraph(Base):
     citations: Mapped[List["QueryCitation"]] = relationship(
         "QueryCitation", back_populates="paragraph", cascade="all, delete-orphan"
     )
+    entities: Mapped[List["ParagraphEntity"]] = relationship(
+        "ParagraphEntity", back_populates="paragraph", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         Index("idx_paragraph_document_id", "document_id"),
@@ -157,6 +171,58 @@ class Paragraph(Base):
             postgresql_ops={"embedding": "vector_cosine_ops"}
         ),
         UniqueConstraint("document_id", "paragraph_index", name="uq_document_paragraph"),
+    )
+
+
+class DocumentEntity(Base):
+    """Named entities extracted from documents."""
+    __tablename__ = "document_entities"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
+    )
+    entity_text: Mapped[str] = mapped_column(String(255), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(50), nullable=False)  # PERSON, ORG
+    frequency: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False
+    )
+
+    # Relationships
+    document: Mapped["Document"] = relationship("Document", back_populates="entities")
+
+    __table_args__ = (
+        Index("idx_document_entity_document_id", "document_id"),
+        UniqueConstraint("document_id", "entity_text", "entity_type", name="uq_document_entity"),
+    )
+
+
+class ParagraphEntity(Base):
+    """Named entities extracted from paragraphs."""
+    __tablename__ = "paragraph_entities"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    paragraph_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("paragraphs.id", ondelete="CASCADE"), nullable=False
+    )
+    entity_text: Mapped[str] = mapped_column(String(255), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(50), nullable=False)  # PERSON, ORG
+    frequency: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False
+    )
+
+    # Relationships
+    paragraph: Mapped["Paragraph"] = relationship("Paragraph", back_populates="entities")
+
+    __table_args__ = (
+        Index("idx_paragraph_entity_paragraph_id", "paragraph_id"),
+        UniqueConstraint("paragraph_id", "entity_text", "entity_type", name="uq_paragraph_entity"),
     )
 
 

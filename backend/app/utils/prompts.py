@@ -60,6 +60,6 @@ def get_qa_system_prompt() -> str:
     return load_prompt("qa_system")
 
 
-def get_summarization_prompt() -> str:
-    """Get the document summarization prompt."""
-    return load_prompt("summarization")
+def get_metadata_extraction_prompt() -> str:
+    """Get the metadata extraction prompt."""
+    return load_prompt("metadata_extraction")

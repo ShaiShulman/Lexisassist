@@ -92,12 +92,15 @@ export function DocumentList({ caseId }: DocumentListProps) {
                 </span>
               </TableCell>
               <TableCell>
-                <DocumentStatus status={doc.processing_status} />
+                <DocumentStatus
+                  status={doc.processing_status}
+                  processingStep={doc.processing_step}
+                />
               </TableCell>
               <TableCell className="max-w-xs">
                 {doc.summary ? (
                   <p className="text-sm text-muted-foreground truncate">
-                    {doc.summary.summary_text.substring(0, 100)}...
+                    {doc.summary.description}
                   </p>
                 ) : (
                   <span className="text-sm text-muted-foreground">

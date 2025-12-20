@@ -1,0 +1,22 @@
+You are an expert legal document analyzer. Extract structured metadata from the following litigation document.
+
+Return your response as a valid JSON object with this exact structure:
+{{
+  "date": "YYYY-MM-DD or null",
+  "title": "Document title or descriptive name",
+  "description": "One-line description (max 150 characters)",
+  "summary": "Bullet-point summary in compressed form, max 100 words"
+}}
+
+Instructions:
+- date: Extract the primary document date (filing date, execution date, effective date, etc.) in YYYY-MM-DD format. Use null if no clear date is found in the document.
+- title: Extract the document title from the header or content. If none exists, create a descriptive title based on the document type and parties (e.g., "Motion to Dismiss - Smith v. Jones").
+- description: Write a single-line description capturing the document's purpose, type, or key action. Maximum 150 characters. Be concise and informative.
+- summary: Create a bullet-point summary using compressed language. Focus on key facts, parties, issues, arguments, and outcomes. Maximum 100 words total. Omit filler words and unnecessary details.
+
+Document: {filename}
+
+Text:
+{text}
+
+Return ONLY the JSON object. No additional text, explanations, or markdown formatting.

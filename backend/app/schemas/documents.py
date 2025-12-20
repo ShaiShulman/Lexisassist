@@ -1,9 +1,33 @@
 """Pydantic schemas for document-related API endpoints."""
-from datetime import datetime
+from datetime import datetime, date
 from uuid import UUID
 from typing import Optional
 
 from pydantic import BaseModel, Field
+
+
+class DocumentEntityResponse(BaseModel):
+    """Response schema for a document entity."""
+    id: UUID
+    document_id: UUID
+    entity_text: str
+    entity_type: str  # PERSON or ORG
+    frequency: int
+
+    class Config:
+        from_attributes = True
+
+
+class ParagraphEntityResponse(BaseModel):
+    """Response schema for a paragraph entity."""
+    id: UUID
+    paragraph_id: UUID
+    entity_text: str
+    entity_type: str  # PERSON or ORG
+    frequency: int
+
+    class Config:
+        from_attributes = True
 
 
 class ParagraphResponse(BaseModel):
@@ -13,16 +37,20 @@ class ParagraphResponse(BaseModel):
     paragraph_index: int
     text: str
     page_number: Optional[int] = None
+    entities: list[ParagraphEntityResponse] = []
 
     class Config:
         from_attributes = True
 
 
 class DocumentSummaryResponse(BaseModel):
-    """Response schema for a document summary."""
+    """Response schema for a document summary with structured metadata."""
     id: UUID
     document_id: UUID
-    summary_text: str
+    document_date: Optional[date] = None
+    title: str
+    description: str
+    summary: str
     model: str
     created_at: datetime
 
@@ -37,10 +65,12 @@ class DocumentResponse(BaseModel):
     original_filename: str
     file_type: str
     processing_status: str
+    processing_step: Optional[str] = None
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     summary: Optional[DocumentSummaryResponse] = None
+    entities: list[DocumentEntityResponse] = []
 
     class Config:
         from_attributes = True
@@ -53,10 +83,12 @@ class DocumentDetailResponse(BaseModel):
     original_filename: str
     file_type: str
     processing_status: str
+    processing_step: Optional[str] = None
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     summary: Optional[DocumentSummaryResponse] = None
+    entities: list[DocumentEntityResponse] = []
     paragraphs: list[ParagraphResponse] = []
 
     class Config:
@@ -75,6 +107,7 @@ class DocumentUploadResponse(BaseModel):
     original_filename: str
     file_type: str
     processing_status: str
+    processing_step: Optional[str] = None
     message: str = "Document uploaded successfully and queued for processing"
 
     class Config:

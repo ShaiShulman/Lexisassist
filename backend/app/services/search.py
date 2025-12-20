@@ -1,14 +1,15 @@
 """Hybrid search service for document summaries and paragraphs."""
 import logging
-from typing import List
+from typing import List, Dict, Tuple
 from uuid import UUID
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import select, func, case
 
-from app.db.models import DocumentSummary, Paragraph, Document
+from app.db.models import DocumentSummary, Paragraph, Document, ParagraphEntity
 from app.config import get_settings
+from app.services.ner import get_ner_service
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -59,11 +60,12 @@ class SearchService:
         """
         # Use pgvector cosine distance operator (<->)
         # Lower distance = higher similarity
+        # Note: We embed the summary field for semantic search
         stmt = (
             select(
                 DocumentSummary.document_id,
                 Document.original_filename,
-                DocumentSummary.summary_text,
+                DocumentSummary.summary,
                 DocumentSummary.embedding.cosine_distance(query_embedding).label('distance')
             )
             .join(Document, DocumentSummary.document_id == Document.id)
@@ -79,7 +81,7 @@ class SearchService:
             SummarySearchResult(
                 document_id=row.document_id,
                 document_filename=row.original_filename,
-                summary_text=row.summary_text,
+                summary_text=row.summary,  # Using summary field for semantic search
                 score=1.0 - row.distance  # Convert distance to similarity
             )
             for row in results
@@ -181,6 +183,166 @@ class SearchService:
             logger.info("=" * 80)
 
         return search_results
+
+    def search_paragraphs_by_entities(
+        self,
+        case_id: UUID,
+        entities: Dict[Tuple[str, str], int],
+        document_ids: List[UUID] | None,
+        top_k: int,
+        db: Session,
+        min_entity_matches: int = None
+    ) -> List[ParagraphSearchResult]:
+        """
+        Search paragraphs that contain entities from the query.
+
+        Scores paragraphs based on:
+        - Number of matching entities (most important)
+        - Frequency of entities in the paragraph
+        - Type of entities (PERSON weighted higher than ORG)
+
+        Args:
+            case_id: Case to search within
+            entities: Entities from question: {(text, type): frequency}
+            document_ids: Optional list to scope search to specific documents
+            top_k: Maximum results to return
+            db: Database session
+            min_entity_matches: Minimum matching entities to include paragraph
+
+        Returns:
+            List of ParagraphSearchResults scored by entity matching
+        """
+        if not entities:
+            logger.info("No entities provided for entity search")
+            return []
+
+        # Use config default if not specified
+        if min_entity_matches is None:
+            min_entity_matches = settings.entity_search_min_matches
+
+        # Extract entity texts from the dictionary
+        entity_texts = [text for (text, _type) in entities.keys()]
+
+        logger.info(
+            f"Searching for paragraphs containing {len(entity_texts)} entities: "
+            f"{', '.join(entity_texts[:5])}{'...' if len(entity_texts) > 5 else ''}"
+        )
+
+        # Build query to find paragraphs with matching entities
+        stmt = (
+            select(
+                Paragraph.id,
+                Paragraph.document_id,
+                Document.original_filename,
+                Paragraph.paragraph_index,
+                Paragraph.text,
+                Paragraph.page_number,
+                func.count(func.distinct(ParagraphEntity.entity_text)).label('match_count'),
+                func.sum(ParagraphEntity.frequency).label('total_frequency'),
+                func.sum(
+                    case((ParagraphEntity.entity_type == 'PERSON', 1), else_=0)
+                ).label('person_count'),
+                func.sum(
+                    case((ParagraphEntity.entity_type == 'ORG', 1), else_=0)
+                ).label('org_count')
+            )
+            .join(ParagraphEntity, Paragraph.id == ParagraphEntity.paragraph_id)
+            .join(Document, Paragraph.document_id == Document.id)
+            .where(
+                Document.case_id == case_id,
+                ParagraphEntity.entity_text.in_(entity_texts)
+            )
+            .group_by(
+                Paragraph.id,
+                Paragraph.document_id,
+                Document.original_filename,
+                Paragraph.paragraph_index,
+                Paragraph.text,
+                Paragraph.page_number
+            )
+            .having(func.count(func.distinct(ParagraphEntity.entity_text)) >= min_entity_matches)
+        )
+
+        # Optionally filter by document_ids
+        if document_ids:
+            stmt = stmt.where(Document.id.in_(document_ids))
+
+        results = db.execute(stmt).all()
+
+        # Calculate entity scores and build search results
+        search_results = []
+        for row in results:
+            # Calculate weighted entity score
+            entity_score = (
+                (settings.entity_search_weight_matches * row.match_count) +
+                (settings.entity_search_weight_frequency * (row.total_frequency or 0)) +
+                (settings.entity_search_weight_person * (row.person_count or 0)) +
+                (settings.entity_search_weight_org * (row.org_count or 0))
+            )
+
+            search_results.append({
+                'paragraph_id': row.id,
+                'document_id': row.document_id,
+                'document_filename': row.original_filename,
+                'paragraph_index': row.paragraph_index,
+                'text': row.text,
+                'page_number': row.page_number,
+                'raw_score': entity_score,
+                'match_count': row.match_count,
+                'person_count': row.person_count or 0,
+                'org_count': row.org_count or 0
+            })
+
+        # Sort by score descending
+        search_results.sort(key=lambda x: x['raw_score'], reverse=True)
+
+        # Normalize scores to 0-1 range
+        if search_results:
+            max_score = search_results[0]['raw_score']
+            min_score = search_results[-1]['raw_score']
+            score_range = max_score - min_score if max_score > min_score else 1.0
+
+            for result in search_results:
+                if score_range > 0:
+                    result['score'] = (result['raw_score'] - min_score) / score_range
+                else:
+                    result['score'] = 1.0
+
+        # Take top_k and convert to ParagraphSearchResult objects
+        final_results = [
+            ParagraphSearchResult(
+                paragraph_id=r['paragraph_id'],
+                document_id=r['document_id'],
+                document_filename=r['document_filename'],
+                paragraph_index=r['paragraph_index'],
+                text=r['text'],
+                page_number=r['page_number'],
+                score=r['score']
+            )
+            for r in search_results[:top_k]
+        ]
+
+        logger.info(
+            f"Found {len(final_results)} paragraphs by entity matching "
+            f"(from {len(search_results)} total matches)"
+        )
+
+        # Detailed logging for PARTIAL mode
+        if settings.logging_level.upper() == "PARTIAL" and final_results:
+            logger.info("=" * 80)
+            logger.info("ENTITY-BASED PARAGRAPH SEARCH")
+            logger.info("=" * 80)
+            for i, (result, raw) in enumerate(zip(final_results, search_results[:top_k]), 1):
+                logger.info(
+                    f"  [{i}] {result.document_filename}, ¶{result.paragraph_index}\n"
+                    f"      Matching Entities: {raw['match_count']} "
+                    f"(PERSON: {raw['person_count']}, ORG: {raw['org_count']})\n"
+                    f"      Entity Score: {result.score:.4f}\n"
+                    f"      Page: {result.page_number or 'Unknown'}"
+                )
+            logger.info("=" * 80)
+
+        return final_results
 
     def _get_all_paragraphs_with_scores(
         self,
@@ -320,6 +482,100 @@ class SearchService:
             top_k_paragraphs=top_k_paragraphs,
             db=db
         )
+
+        # Step 1.5: Entity-based paragraph search (if enabled)
+        entity_paragraphs = []
+        if settings.enable_entity_search:
+            try:
+                # Extract entities from the query
+                ner_service = get_ner_service()
+                question_entities = ner_service.extract_entities(query_text, min_frequency=1)
+
+                if question_entities:
+                    logger.info(
+                        f"Extracted {len(question_entities)} entities from question: "
+                        f"{', '.join([f'{text} ({etype})' for (text, etype) in list(question_entities.keys())[:3]])}..."
+                    )
+
+                    # Search for paragraphs containing these entities
+                    document_ids = [result.document_id for result in summary_results]
+                    entity_paragraphs = self.search_paragraphs_by_entities(
+                        case_id=case_id,
+                        entities=question_entities,
+                        document_ids=document_ids,
+                        top_k=settings.entity_search_max_paragraphs,
+                        db=db
+                    )
+
+                    if entity_paragraphs:
+                        # Merge entity results with vector results
+                        # Track which paragraphs we already have
+                        existing_by_id = {p.paragraph_id: p for p in paragraph_results}
+                        entity_by_id = {p.paragraph_id: p for p in entity_paragraphs}
+
+                        # Calculate composite scores for paragraphs in both
+                        # Add entity-only paragraphs with boosted score
+                        merged_paragraphs = []
+                        merged_ids = set()
+
+                        for para in paragraph_results:
+                            if para.paragraph_id in entity_by_id:
+                                # Paragraph found by both methods - composite score
+                                entity_para = entity_by_id[para.paragraph_id]
+                                composite_score = (
+                                    settings.entity_vector_weight * para.score +
+                                    settings.entity_entity_weight * entity_para.score
+                                )
+                                # Create new result with composite score
+                                merged_para = ParagraphSearchResult(
+                                    paragraph_id=para.paragraph_id,
+                                    document_id=para.document_id,
+                                    document_filename=para.document_filename,
+                                    paragraph_index=para.paragraph_index,
+                                    text=para.text,
+                                    page_number=para.page_number,
+                                    score=composite_score
+                                )
+                                merged_paragraphs.append(merged_para)
+                            else:
+                                # Vector-only paragraph
+                                merged_paragraphs.append(para)
+                            merged_ids.add(para.paragraph_id)
+
+                        # Add entity-only paragraphs
+                        for para in entity_paragraphs:
+                            if para.paragraph_id not in merged_ids:
+                                # Apply boost factor for entity-only matches
+                                boosted_para = ParagraphSearchResult(
+                                    paragraph_id=para.paragraph_id,
+                                    document_id=para.document_id,
+                                    document_filename=para.document_filename,
+                                    paragraph_index=para.paragraph_index,
+                                    text=para.text,
+                                    page_number=para.page_number,
+                                    score=para.score * settings.entity_only_boost
+                                )
+                                merged_paragraphs.append(boosted_para)
+
+                        # Re-sort by composite scores
+                        merged_paragraphs.sort(key=lambda x: x.score, reverse=True)
+
+                        # Update paragraph_results with merged results
+                        paragraph_results = merged_paragraphs
+
+                        logger.info(
+                            f"After entity merging: {len(paragraph_results)} total paragraphs "
+                            f"({len([p for p in entity_paragraphs if p.paragraph_id not in existing_by_id])} "
+                            f"added from entity search)"
+                        )
+                else:
+                    logger.info("No entities extracted from question, skipping entity search")
+
+            except Exception as e:
+                logger.error(f"Entity search failed: {e}", exc_info=True)
+                # Continue with vector results only
+        else:
+            logger.debug("Entity search is disabled")
 
         # DETAILED LOGGING: Show all documents with selection marks
         if settings.logging_level.upper() == "PARTIAL":

@@ -3,9 +3,10 @@ import type { Document } from '@/types';
 
 interface DocumentStatusProps {
   status: Document['processing_status'];
+  processingStep?: string | null;
 }
 
-export function DocumentStatus({ status }: DocumentStatusProps) {
+export function DocumentStatus({ status, processingStep }: DocumentStatusProps) {
   const statusConfig = {
     PENDING: {
       variant: 'pending' as const,
@@ -13,7 +14,7 @@ export function DocumentStatus({ status }: DocumentStatusProps) {
     },
     PROCESSING: {
       variant: 'warning' as const,
-      label: 'Processing',
+      label: processingStep || 'Processing',
     },
     COMPLETED: {
       variant: 'success' as const,

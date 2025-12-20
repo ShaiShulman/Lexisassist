@@ -4,17 +4,19 @@ from uuid import UUID
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.db.session import get_db
-from app.db.models import Document, Case, ProcessingStatus
+from app.db.models import Document, Case, ProcessingStatus, Paragraph
 from app.schemas.documents import (
     DocumentResponse,
     DocumentDetailResponse,
     DocumentListResponse,
     DocumentUploadResponse,
     ParagraphResponse,
-    DocumentSummaryResponse
+    DocumentSummaryResponse,
+    DocumentEntityResponse,
+    ParagraphEntityResponse
 )
 from app.services.document_processor import process_document
 from app.utils.file_storage import get_file_storage, FileStorageError
@@ -25,20 +27,23 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.post("/cases/{case_id}/documents/upload", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
-async def upload_document(
+@router.post("/cases/{case_id}/documents/upload", response_model=list[DocumentUploadResponse], status_code=status.HTTP_201_CREATED)
+async def upload_documents(
     case_id: UUID,
-    file: Annotated[UploadFile, File(description="Document file to upload")],
-    background_tasks: BackgroundTasks,
+    files: list[UploadFile] = File(..., description="Document files to upload (supports multiple)"),
+    background_tasks: BackgroundTasks = None,
     db: Session = Depends(get_db)
 ):
     """
-    Upload a document to a case.
+    Upload one or more documents to a case.
 
-    The document will be saved to storage and queued for processing in the background.
+    The documents will be saved to storage and queued for processing in the background.
+    Files are processed sequentially, not in parallel.
+
     Processing includes:
     - Text extraction
-    - Summary generation
+    - Structured metadata extraction
+    - Named entity recognition (document and paragraph level)
     - Paragraph chunking
     - Embedding generation
     """
@@ -50,79 +55,107 @@ async def upload_document(
             detail=f"Case {case_id} not found"
         )
 
-    # Validate file type
-    if not file.filename:
+    if not files:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Filename is required"
+            detail="No files provided"
         )
 
-    file_extension = file.filename.rsplit('.', 1)[-1].lower() if '.' in file.filename else ''
-    if file_extension not in get_supported_file_types():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file type: {file_extension}. Supported types: {', '.join(get_supported_file_types())}"
-        )
+    results = []
+    file_storage = get_file_storage()
 
-    try:
-        # Save file to storage
-        file_storage = get_file_storage()
-        storage_path, file_hash = file_storage.save_uploaded_file(
-            case_id=case_id,
-            file_obj=file.file,
-            filename=file.filename
-        )
+    # Process each file sequentially
+    for file in files:
+        # Validate file type
+        if not file.filename:
+            results.append(DocumentUploadResponse(
+                id=UUID("00000000-0000-0000-0000-000000000000"),
+                original_filename="unknown",
+                file_type="unknown",
+                processing_status="ERROR",
+                message="Filename is required"
+            ))
+            continue
 
-        # Check for duplicate file hash
-        existing_doc = db.query(Document).filter(Document.hash == file_hash).first()
-        if existing_doc:
-            logger.info(f"Document with hash {file_hash} already exists: {existing_doc.id}")
-            return DocumentUploadResponse(
-                id=existing_doc.id,
-                original_filename=existing_doc.original_filename,
-                file_type=existing_doc.file_type,
-                processing_status=existing_doc.processing_status.value,
-                message="Document already exists (duplicate detected)"
+        file_extension = file.filename.rsplit('.', 1)[-1].lower() if '.' in file.filename else ''
+        if file_extension not in get_supported_file_types():
+            results.append(DocumentUploadResponse(
+                id=UUID("00000000-0000-0000-0000-000000000000"),
+                original_filename=file.filename,
+                file_type=file_extension,
+                processing_status="ERROR",
+                message=f"Unsupported file type. Supported: {', '.join(get_supported_file_types())}"
+            ))
+            continue
+
+        try:
+            # Save file to storage
+            storage_path, file_hash = file_storage.save_uploaded_file(
+                case_id=case_id,
+                file_obj=file.file,
+                filename=file.filename
             )
 
-        # Create document record
-        document = Document(
-            case_id=case_id,
-            original_filename=file.filename,
-            storage_path=storage_path,
-            file_type=file_extension,
-            hash=file_hash,
-            processing_status=ProcessingStatus.PENDING
-        )
+            # Check for duplicate file hash
+            existing_doc = db.query(Document).filter(Document.hash == file_hash).first()
+            if existing_doc:
+                logger.info(f"Document with hash {file_hash} already exists: {existing_doc.id}")
+                results.append(DocumentUploadResponse(
+                    id=existing_doc.id,
+                    original_filename=existing_doc.original_filename,
+                    file_type=existing_doc.file_type,
+                    processing_status=existing_doc.processing_status.value,
+                    message="Document already exists (duplicate detected)"
+                ))
+                continue
 
-        db.add(document)
-        db.commit()
-        db.refresh(document)
+            # Create document record
+            document = Document(
+                case_id=case_id,
+                original_filename=file.filename,
+                storage_path=storage_path,
+                file_type=file_extension,
+                hash=file_hash,
+                processing_status=ProcessingStatus.PENDING
+            )
 
-        logger.info(f"Created document {document.id} for case {case_id}: {file.filename}")
+            db.add(document)
+            db.commit()
+            db.refresh(document)
 
-        # Queue background processing (creates its own DB session)
-        background_tasks.add_task(process_document, document.id)
+            logger.info(f"Created document {document.id} for case {case_id}: {file.filename}")
 
-        return DocumentUploadResponse(
-            id=document.id,
-            original_filename=document.original_filename,
-            file_type=document.file_type,
-            processing_status=document.processing_status.value
-        )
+            # Queue background processing (creates its own DB session)
+            if background_tasks:
+                background_tasks.add_task(process_document, document.id)
 
-    except FileStorageError as e:
-        logger.error(f"File storage error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to save file: {str(e)}"
-        )
-    except Exception as e:
-        logger.error(f"Unexpected error uploading document: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to upload document: {str(e)}"
-        )
+            results.append(DocumentUploadResponse(
+                id=document.id,
+                original_filename=document.original_filename,
+                file_type=document.file_type,
+                processing_status=document.processing_status.value
+            ))
+
+        except FileStorageError as e:
+            logger.error(f"File storage error for {file.filename}: {e}")
+            results.append(DocumentUploadResponse(
+                id=UUID("00000000-0000-0000-0000-000000000000"),
+                original_filename=file.filename,
+                file_type=file_extension,
+                processing_status="ERROR",
+                message=f"Failed to save file: {str(e)}"
+            ))
+        except Exception as e:
+            logger.error(f"Unexpected error uploading {file.filename}: {e}", exc_info=True)
+            results.append(DocumentUploadResponse(
+                id=UUID("00000000-0000-0000-0000-000000000000"),
+                original_filename=file.filename,
+                file_type=file_extension,
+                processing_status="ERROR",
+                message=f"Upload failed: {str(e)}"
+            ))
+
+    return results
 
 
 @router.get("/cases/{case_id}/documents", response_model=DocumentListResponse)
@@ -139,8 +172,16 @@ def list_case_documents(
             detail=f"Case {case_id} not found"
         )
 
-    # Get documents with summaries
-    documents = db.query(Document).filter(Document.case_id == case_id).all()
+    # Get documents with summaries and entities (eager loading)
+    documents = (
+        db.query(Document)
+        .filter(Document.case_id == case_id)
+        .options(
+            joinedload(Document.summary),
+            joinedload(Document.entities)
+        )
+        .all()
+    )
 
     # Convert to response schema
     doc_responses = []
@@ -148,6 +189,10 @@ def list_case_documents(
         doc_response = DocumentResponse.model_validate(doc)
         if doc.summary:
             doc_response.summary = DocumentSummaryResponse.model_validate(doc.summary)
+        if doc.entities:
+            doc_response.entities = [
+                DocumentEntityResponse.model_validate(e) for e in doc.entities
+            ]
         doc_responses.append(doc_response)
 
     return DocumentListResponse(
@@ -163,13 +208,26 @@ def get_document(
     db: Session = Depends(get_db)
 ):
     """
-    Get document details including summary and optionally paragraphs.
+    Get document details including summary, entities, and optionally paragraphs.
 
     Args:
         document_id: Document UUID
         include_paragraphs: Whether to include paragraphs in response (default: True)
     """
-    document = db.query(Document).filter(Document.id == document_id).first()
+    # Build query with eager loading
+    query = db.query(Document).filter(Document.id == document_id).options(
+        joinedload(Document.summary),
+        joinedload(Document.entities)
+    )
+
+    if include_paragraphs:
+        # Eagerly load paragraphs and their entities
+        query = query.options(
+            joinedload(Document.paragraphs).joinedload(Paragraph.entities)
+        )
+
+    document = query.first()
+
     if not document:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -181,6 +239,11 @@ def get_document(
 
     if document.summary:
         response.summary = DocumentSummaryResponse.model_validate(document.summary)
+
+    if document.entities:
+        response.entities = [
+            DocumentEntityResponse.model_validate(e) for e in document.entities
+        ]
 
     if include_paragraphs and document.paragraphs:
         response.paragraphs = [

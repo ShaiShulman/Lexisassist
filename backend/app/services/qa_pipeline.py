@@ -222,15 +222,22 @@ Context from relevant documents:
 
 Please answer the question based ONLY on the provided context. Remember to cite your sources using the [Doc ID, ¶N] format provided in the context."""
 
-        response = self.llm_client.chat.completions.create(
-            model=self.model,
-            messages=[
+        # Build request parameters
+        request_params = {
+            "model": self.model,
+            "messages": [
                 {"role": "system", "content": self.qa_system_prompt},
                 {"role": "user", "content": user_prompt}
-            ],
-            temperature=settings.llm_temperature,
-            max_tokens=settings.llm_max_tokens
-        )
+            ]
+        }
+
+        # Only add temperature/max_tokens for non-GPT-5 models
+        # GPT-5 models don't support these parameters
+        if not self.model.startswith("gpt-5"):
+            request_params["temperature"] = settings.llm_temperature
+            request_params["max_tokens"] = settings.llm_max_tokens
+
+        response = self.llm_client.chat.completions.create(**request_params)
 
         answer = response.choices[0].message.content.strip()
 

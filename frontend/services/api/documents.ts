@@ -10,11 +10,14 @@ export const documentsApi = {
       params: { include_paragraphs: true },
     }),
 
-  upload: (caseId: string, file: File, onProgress?: (progress: number) => void) => {
+  upload: (caseId: string, files: File[], onProgress?: (progress: number) => void) => {
     const formData = new FormData();
-    formData.append('file', file);
+    // Backend expects 'files' parameter for multiple uploads
+    files.forEach((file) => {
+      formData.append('files', file);
+    });
 
-    return apiClient.post<{ id: string; processing_status: string }>(
+    return apiClient.post<Array<{ id: string; original_filename: string; file_type: string; processing_status: string; message: string }>>(
       `/cases/${caseId}/documents/upload`,
       formData,
       {

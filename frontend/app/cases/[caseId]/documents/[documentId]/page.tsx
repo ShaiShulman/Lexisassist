@@ -5,10 +5,11 @@ import { useRouter } from 'next/navigation';
 import { useDocument } from '@/features/documents/hooks/use-documents';
 import { DocumentStatus } from '@/features/documents/components/document-status';
 import { ProcessingProgress } from '@/features/documents/components/processing-progress';
+import { EntityList } from '@/features/documents/components/entity-list';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { ArrowLeft, FileText, Copy } from 'lucide-react';
+import { ArrowLeft, FileText, Copy, Calendar } from 'lucide-react';
 import { formatDate } from '@/utils/format';
 
 interface DocumentDetailPageProps {
@@ -90,27 +91,51 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
             <CardHeader>
               <div className="flex items-center justify-between">
                 <div>
-                  <CardTitle>Summary</CardTitle>
-                  <CardDescription>
-                    AI-generated summary using {document.summary.model}
+                  <CardTitle>{document.summary.title}</CardTitle>
+                  <CardDescription className="flex items-center gap-2 mt-1">
+                    {document.summary.document_date && (
+                      <span className="flex items-center gap-1">
+                        <Calendar className="h-3 w-3" />
+                        {formatDate(document.summary.document_date, 'PP')}
+                      </span>
+                    )}
+                    {document.summary.document_date && <span>•</span>}
+                    <span>AI-generated using {document.summary.model}</span>
                   </CardDescription>
                 </div>
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => copyToClipboard(document.summary!.summary_text)}
+                  onClick={() => copyToClipboard(document.summary!.summary)}
                 >
                   <Copy className="h-4 w-4 mr-2" />
-                  Copy
+                  Copy Summary
                 </Button>
               </div>
             </CardHeader>
-            <CardContent>
-              <div className="prose prose-sm max-w-none dark:prose-invert">
-                <p className="whitespace-pre-wrap">{document.summary.summary_text}</p>
+            <CardContent className="space-y-4">
+              <div>
+                <h4 className="text-sm font-semibold mb-1">Description</h4>
+                <p className="text-sm text-muted-foreground">
+                  {document.summary.description}
+                </p>
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold mb-1">Summary</h4>
+                <div className="prose prose-sm max-w-none dark:prose-invert">
+                  <p className="whitespace-pre-wrap text-sm">{document.summary.summary}</p>
+                </div>
               </div>
             </CardContent>
           </Card>
+        )}
+
+        {document.entities && document.entities.length > 0 && (
+          <EntityList
+            entities={document.entities}
+            title="Document Entities"
+            description="People and organizations mentioned in this document"
+          />
         )}
 
         {document.paragraphs && document.paragraphs.length > 0 && (
@@ -127,7 +152,7 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
                   <div
                     key={paragraph.id}
                     id={`para-${paragraph.paragraph_index}`}
-                    className="border rounded-lg p-4 space-y-2 scroll-mt-8"
+                    className="border rounded-lg p-4 space-y-3 scroll-mt-8"
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -150,6 +175,27 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
                     <p className="text-sm leading-relaxed whitespace-pre-wrap">
                       {paragraph.text}
                     </p>
+
+                    {paragraph.entities && paragraph.entities.length > 0 && (
+                      <div className="border-t pt-2">
+                        <p className="text-xs font-semibold text-muted-foreground mb-1.5">
+                          Entities in this paragraph:
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          {paragraph.entities
+                            .sort((a, b) => b.frequency - a.frequency)
+                            .map((entity, idx) => (
+                              <Badge
+                                key={idx}
+                                variant={entity.entity_type === 'PERSON' ? 'default' : 'secondary'}
+                                className="text-xs"
+                              >
+                                {entity.entity_text} ({entity.frequency})
+                              </Badge>
+                            ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
