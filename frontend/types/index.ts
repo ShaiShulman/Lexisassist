@@ -42,6 +42,12 @@ export interface Paragraph {
   paragraph_index: number;
   text: string;
   page_number: number | null;
+  bbox_x0: number | null;
+  bbox_y0: number | null;
+  bbox_x1: number | null;
+  bbox_y1: number | null;
+  page_width: number | null;
+  page_height: number | null;
   entities: ParagraphEntity[];
 }
 
@@ -70,6 +76,13 @@ export interface Citation {
   paragraph_id: string;
   paragraph_index: number;
   paragraph_text: string;
+  page_number: number | null;
+  bbox_x0: number | null;
+  bbox_y0: number | null;
+  bbox_x1: number | null;
+  bbox_y1: number | null;
+  page_width: number | null;
+  page_height: number | null;
   similarity_score: number;
   citation_order: number;
 }

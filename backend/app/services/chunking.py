@@ -6,6 +6,12 @@ from dataclasses import dataclass
 
 import tiktoken
 
+try:
+    import fitz  # PyMuPDF
+    PYMUPDF_AVAILABLE = True
+except ImportError:
+    PYMUPDF_AVAILABLE = False
+
 logger = logging.getLogger(__name__)
 
 
@@ -16,6 +22,14 @@ class Chunk:
     text: str
     page_number: Optional[int] = None
     token_count: int = 0
+
+    # Bounding box coordinates in PDF points (72 DPI)
+    bbox_x0: Optional[float] = None
+    bbox_y0: Optional[float] = None
+    bbox_x1: Optional[float] = None
+    bbox_y1: Optional[float] = None
+    page_width: Optional[float] = None
+    page_height: Optional[float] = None
 
 
 class ChunkingService:
@@ -206,6 +220,97 @@ class ChunkingService:
             chunks.append(current_chunk)
 
         return chunks
+
+    def extract_paragraphs_from_pdf(self, pdf_path: str) -> list[Chunk]:
+        """
+        Extract paragraphs with bounding box data from a PDF file.
+
+        Uses PyMuPDF to extract text blocks with their coordinates.
+
+        Args:
+            pdf_path: Path to PDF file
+
+        Returns:
+            List of Chunk objects with bbox data
+
+        Raises:
+            RuntimeError: If PyMuPDF not available
+        """
+        if not PYMUPDF_AVAILABLE:
+            raise RuntimeError("PyMuPDF (fitz) not available. Install with: pip install PyMuPDF")
+
+        logger.info(f"Extracting paragraphs with bbox data from: {pdf_path}")
+
+        try:
+            doc = fitz.open(pdf_path)
+            chunks = []
+            chunk_index = 0
+            num_pages = len(doc)
+
+            for page_num in range(num_pages):
+                page = doc[page_num]
+                page_rect = page.rect
+                page_width = page_rect.width
+                page_height = page_rect.height
+
+                # Extract text with dict format to get spans with accurate bbox
+                text_dict = page.get_text("dict")
+
+                for block in text_dict.get("blocks", []):
+                    if block.get("type") != 0:  # Skip non-text blocks (images, etc.)
+                        continue
+
+                    for line in block.get("lines", []):
+                        # Collect all spans in this line
+                        line_text = ""
+                        line_bbox = None
+
+                        for span in line.get("spans", []):
+                            span_text = span.get("text", "").strip()
+                            if not span_text:
+                                continue
+
+                            line_text += span_text + " "
+
+                            # Expand bbox to include this span
+                            span_bbox = span.get("bbox")
+                            if span_bbox:
+                                if line_bbox is None:
+                                    line_bbox = list(span_bbox)
+                                else:
+                                    # Merge bboxes
+                                    line_bbox[0] = min(line_bbox[0], span_bbox[0])  # x0
+                                    line_bbox[1] = min(line_bbox[1], span_bbox[1])  # y0
+                                    line_bbox[2] = max(line_bbox[2], span_bbox[2])  # x1
+                                    line_bbox[3] = max(line_bbox[3], span_bbox[3])  # y1
+
+                        line_text = line_text.strip()
+                        if not line_text or not line_bbox:
+                            continue
+
+                        # Create chunk for this line
+                        chunk = Chunk(
+                            index=chunk_index,
+                            text=line_text,
+                            page_number=page_num,
+                            token_count=self.count_tokens(line_text),
+                            bbox_x0=line_bbox[0],
+                            bbox_y0=line_bbox[1],
+                            bbox_x1=line_bbox[2],
+                            bbox_y1=line_bbox[3],
+                            page_width=page_width,
+                            page_height=page_height
+                        )
+                        chunks.append(chunk)
+                        chunk_index += 1
+
+            doc.close()
+            logger.info(f"Extracted {len(chunks)} paragraphs with bbox data from {num_pages} pages")
+            return chunks
+
+        except Exception as e:
+            logger.error(f"Failed to extract paragraphs from PDF: {e}")
+            raise
 
 
 def split_into_paragraphs(

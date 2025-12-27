@@ -69,6 +69,13 @@ async def ask_question(
                 paragraph_id=cite.paragraph_id,
                 paragraph_index=cite.paragraph_index,
                 paragraph_text=cite.paragraph_text,
+                page_number=cite.page_number,
+                bbox_x0=cite.bbox_x0,
+                bbox_y0=cite.bbox_y0,
+                bbox_x1=cite.bbox_x1,
+                bbox_y1=cite.bbox_y1,
+                page_width=cite.page_width,
+                page_height=cite.page_height,
                 similarity_score=cite.similarity_score,
                 citation_order=i
             )
@@ -157,6 +164,13 @@ def get_query_history(
                     paragraph_id=qc.paragraph_id,
                     paragraph_index=para.paragraph_index,
                     paragraph_text=para.text,
+                    page_number=para.page_number,
+                    bbox_x0=para.bbox_x0,
+                    bbox_y0=para.bbox_y0,
+                    bbox_x1=para.bbox_x1,
+                    bbox_y1=para.bbox_y1,
+                    page_width=para.page_width,
+                    page_height=para.page_height,
                     similarity_score=qc.similarity_score,
                     citation_order=qc.citation_order
                 )

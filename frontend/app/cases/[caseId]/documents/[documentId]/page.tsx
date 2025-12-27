@@ -6,6 +6,7 @@ import { useDocument } from '@/features/documents/hooks/use-documents';
 import { DocumentStatus } from '@/features/documents/components/document-status';
 import { ProcessingProgress } from '@/features/documents/components/processing-progress';
 import { EntityList } from '@/features/documents/components/entity-list';
+import { PDFViewer } from '@/components/pdf-viewer';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -138,79 +139,27 @@ export default function DocumentDetailPage({ params }: DocumentDetailPageProps) 
           />
         )}
 
-        {document.paragraphs && document.paragraphs.length > 0 && (
-          <Card>
+        {document.processing_status === 'COMPLETED' && document.file_type === 'pdf' && (
+          <Card className="h-[800px]">
             <CardHeader>
-              <CardTitle>Paragraphs ({document.paragraphs.length})</CardTitle>
+              <CardTitle>Document Preview</CardTitle>
               <CardDescription>
-                Document chunks for semantic search and Q&A
+                PDF viewer with paragraph highlighting
               </CardDescription>
             </CardHeader>
-            <CardContent>
-              <div className="space-y-4">
-                {document.paragraphs.map((paragraph) => (
-                  <div
-                    key={paragraph.id}
-                    id={`para-${paragraph.paragraph_index}`}
-                    className="border rounded-lg p-4 space-y-3 scroll-mt-8"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Badge variant="outline">¶ {paragraph.paragraph_index}</Badge>
-                        {paragraph.page_number && (
-                          <span className="text-xs text-muted-foreground">
-                            Page {paragraph.page_number}
-                          </span>
-                        )}
-                      </div>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => copyToClipboard(paragraph.text)}
-                      >
-                        <Copy className="h-3 w-3 mr-1" />
-                        Copy
-                      </Button>
-                    </div>
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap">
-                      {paragraph.text}
-                    </p>
-
-                    {paragraph.entities && paragraph.entities.length > 0 && (
-                      <div className="border-t pt-2">
-                        <p className="text-xs font-semibold text-muted-foreground mb-1.5">
-                          Entities in this paragraph:
-                        </p>
-                        <div className="flex flex-wrap gap-1">
-                          {paragraph.entities
-                            .sort((a, b) => b.frequency - a.frequency)
-                            .map((entity, idx) => (
-                              <Badge
-                                key={idx}
-                                variant={entity.entity_type === 'PERSON' ? 'default' : 'secondary'}
-                                className="text-xs"
-                              >
-                                {entity.entity_text} ({entity.frequency})
-                              </Badge>
-                            ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+            <CardContent className="h-[calc(100%-80px)] p-0">
+              <PDFViewer documentId={document.id} />
             </CardContent>
           </Card>
         )}
 
-        {document.processing_status === 'COMPLETED' &&
-          (!document.paragraphs || document.paragraphs.length === 0) && (
-            <Card>
-              <CardContent className="py-8 text-center text-muted-foreground">
-                No paragraphs available for this document
-              </CardContent>
-            </Card>
-          )}
+        {document.processing_status === 'COMPLETED' && document.file_type !== 'pdf' && (
+          <Card>
+            <CardContent className="py-8 text-center text-muted-foreground">
+              PDF preview is only available for PDF documents
+            </CardContent>
+          </Card>
+        )}
       </div>
     </main>
   );

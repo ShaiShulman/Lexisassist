@@ -1,15 +1,17 @@
 """Document processing orchestration service."""
 import logging
+import os
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
 from app.db.models import Document, DocumentSummary, DocumentEntity, Paragraph, ParagraphEntity, ProcessingStatus
 from app.services.text_extraction import extract_text, TextExtractionError
-from app.services.chunking import split_into_paragraphs
+from app.services.chunking import split_into_paragraphs, ChunkingService
 from app.services.embeddings import get_embeddings_service, EmbeddingGenerationError
 from app.services.metadata_extraction import get_metadata_extraction_service, MetadataExtractionError
 from app.services.ner import get_ner_service
+from app.services.pdf_conversion import pdf_conversion_service
 from app.utils.file_storage import get_file_storage
 from app.config import get_settings
 
@@ -53,13 +55,57 @@ class DocumentProcessor:
         try:
             # Update status to PROCESSING
             document.processing_status = ProcessingStatus.PROCESSING
-            document.processing_step = "Extracting text"
             document.error_message = None
             db.commit()
 
-            # Step 1: Extract text from file
-            logger.info(f"Step 1: Extracting text from {document.original_filename}")
+            # Step 0: Convert DOCX/XLSX to PDF (if needed)
             absolute_path = self.file_storage.get_absolute_path(document.storage_path)
+
+            if document.file_type in ['docx', 'xlsx']:
+                document.processing_step = "Converting to PDF"
+                db.commit()
+                logger.info(f"Step 0: Converting {document.file_type.upper()} to PDF: {document.original_filename}")
+
+                try:
+                    # Generate PDF path (replace extension)
+                    pdf_path = str(absolute_path).rsplit('.', 1)[0] + '.pdf'
+
+                    # Convert to PDF
+                    pdf_conversion_service.convert_to_pdf(
+                        input_path=str(absolute_path),
+                        output_path=pdf_path,
+                        file_type=document.file_type
+                    )
+
+                    # Delete original file
+                    if os.path.exists(str(absolute_path)):
+                        os.remove(str(absolute_path))
+                        logger.info(f"Deleted original {document.file_type.upper()} file")
+
+                    # Update document record with PDF path
+                    # Update storage_path to relative path
+                    relative_pdf_path = os.path.relpath(pdf_path, self.file_storage.storage_path)
+                    document.storage_path = relative_pdf_path.replace('\\', '/')  # Use forward slashes
+                    document.file_type = 'pdf'
+                    db.commit()
+
+                    # Update absolute_path for subsequent processing
+                    absolute_path = self.file_storage.get_absolute_path(document.storage_path)
+                    logger.info(f"Converted to PDF successfully: {pdf_path}")
+
+                except Exception as e:
+                    error_msg = f"PDF conversion failed: {str(e)}"
+                    logger.error(error_msg)
+                    document.processing_status = ProcessingStatus.ERROR
+                    document.processing_step = None
+                    document.error_message = error_msg
+                    db.commit()
+                    raise DocumentProcessingError(error_msg)
+
+            # Step 1: Extract text from file
+            document.processing_step = "Extracting text"
+            db.commit()
+            logger.info(f"Step 1: Extracting text from {document.original_filename}")
             text = extract_text(str(absolute_path), document.file_type)
 
             if not text or not text.strip():
@@ -129,10 +175,37 @@ class DocumentProcessor:
             db.commit()
             logger.info(f"Saved {len(doc_entities)} entities for document {document_id}")
 
-            # Step 5: Split into paragraphs
+            # Step 5: Split into paragraphs (with bbox data for PDFs)
             logger.info(f"Step 5: Splitting text into paragraphs")
-            chunks = split_into_paragraphs(text)
-            logger.info(f"Created {len(chunks)} paragraph chunks")
+            logger.info(f"Document file type: {document.file_type}")
+            logger.info(f"Document path: {absolute_path}")
+
+            # For PDFs, extract paragraphs with bbox data directly
+            if document.file_type == 'pdf':
+                logger.info("=" * 60)
+                logger.info("EXTRACTING PARAGRAPHS WITH BOUNDING BOX DATA FROM PDF")
+                logger.info("=" * 60)
+                chunking_service = ChunkingService()
+                try:
+                    chunks = chunking_service.extract_paragraphs_from_pdf(str(absolute_path))
+                    logger.info(f"✓ Successfully extracted {len(chunks)} paragraphs with bbox data")
+                    # Show sample chunk
+                    if chunks:
+                        sample = chunks[0]
+                        logger.info(f"Sample chunk: bbox=({sample.bbox_x0}, {sample.bbox_y0}, {sample.bbox_x1}, {sample.bbox_y1}), page_size=({sample.page_width}x{sample.page_height})")
+                except Exception as e:
+                    logger.error("=" * 60)
+                    logger.error(f"✗ BBOX EXTRACTION FAILED: {e}")
+                    logger.error("=" * 60)
+                    logger.warning(f"Falling back to text-based splitting (no bbox data)")
+                    import traceback
+                    logger.error(traceback.format_exc())
+                    chunks = split_into_paragraphs(text)
+            else:
+                # For non-PDF files, use text-based splitting (no bbox data)
+                logger.info(f"Using text-based splitting for {document.file_type} file (no bbox data)")
+                chunks = split_into_paragraphs(text)
+                logger.info(f"Created {len(chunks)} paragraph chunks")
 
             # Step 6: Extract paragraph-level entities and embed paragraphs
             logger.info(f"Step 6: Extracting entities from paragraphs and embedding")
@@ -155,6 +228,24 @@ class DocumentProcessor:
 
             # Step 7: Save paragraphs and their entities to database
             logger.info(f"Step 7: Saving {len(chunks)} paragraphs and entities to database")
+
+            # Log bbox data for first few paragraphs
+            bbox_count = sum(1 for c in chunks if c.bbox_x0 is not None)
+            logger.info(f"Paragraphs with bbox data: {bbox_count}/{len(chunks)}")
+
+            if chunks and len(chunks) > 0:
+                # Log details for first 3 paragraphs
+                for i in range(min(3, len(chunks))):
+                    chunk = chunks[i]
+                    logger.info(
+                        f"  Paragraph {i}: page={chunk.page_number}, "
+                        f"bbox=({chunk.bbox_x0:.2f}, {chunk.bbox_y0:.2f}, {chunk.bbox_x1:.2f}, {chunk.bbox_y1:.2f}), "
+                        f"page_size=({chunk.page_width:.2f}x{chunk.page_height:.2f}), "
+                        f"text_preview={chunk.text[:50]}..."
+                        if chunk.bbox_x0 is not None
+                        else f"  Paragraph {i}: NO BBOX DATA, text_preview={chunk.text[:50]}..."
+                    )
+
             paragraphs = []
             for chunk, embedding in zip(chunks, embeddings):
                 paragraph = Paragraph(
@@ -162,6 +253,12 @@ class DocumentProcessor:
                     paragraph_index=chunk.index,
                     text=chunk.text,
                     page_number=chunk.page_number,
+                    bbox_x0=chunk.bbox_x0,
+                    bbox_y0=chunk.bbox_y0,
+                    bbox_x1=chunk.bbox_x1,
+                    bbox_y1=chunk.bbox_y1,
+                    page_width=chunk.page_width,
+                    page_height=chunk.page_height,
                     embedding=embedding
                 )
                 paragraphs.append(paragraph)

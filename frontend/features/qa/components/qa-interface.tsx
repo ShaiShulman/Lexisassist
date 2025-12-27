@@ -4,8 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useQAHistory, useAskQuestion } from '../hooks/use-qa';
 import { QuestionInput } from './question-input';
 import { AnswerDisplay } from './answer-display';
+import { SplitViewPanel } from '@/components/split-view-panel/split-view-panel';
 import { MessageSquare, User, Loader2 } from 'lucide-react';
 import { formatRelativeTime } from '@/utils/format';
+import type { Citation } from '@/types';
 
 interface QAInterfaceProps {
   caseId: string;
@@ -16,6 +18,10 @@ export function QAInterface({ caseId }: QAInterfaceProps) {
   const { mutate: askQuestion, isPending } = useAskQuestion(caseId);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [maxDocuments, setMaxDocuments] = useState(100); // Default to 100 documents
+  const [selectedCitation, setSelectedCitation] = useState<{
+    queryId: string;
+    citation: Citation;
+  } | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -27,6 +33,14 @@ export function QAInterface({ caseId }: QAInterfaceProps) {
 
   const handleAskQuestion = (question: string) => {
     askQuestion({ question, maxDocuments });
+  };
+
+  const handleCitationClick = (queryId: string) => (citation: Citation) => {
+    setSelectedCitation({ queryId, citation });
+  };
+
+  const handleCloseSplitView = () => {
+    setSelectedCitation(null);
   };
 
   // Reverse sort so oldest is at bottom (newest at top)
@@ -43,30 +57,46 @@ export function QAInterface({ caseId }: QAInterfaceProps) {
           </p>
         </div>
       ) : (
-        <div className="space-y-6 max-h-[600px] overflow-y-auto p-4 border rounded-lg">
-          {queries.map((qa) => (
-            <div key={qa.query_id} className="space-y-4">
-              {/* Question */}
-              <div className="flex items-start gap-3 justify-end">
-                <div className="flex-1 max-w-[80%]">
-                  <div className="bg-primary text-primary-foreground rounded-lg p-4">
-                    <p className="whitespace-pre-wrap">{qa.question}</p>
-                  </div>
-                  <div className="flex items-center gap-2 mt-1 justify-end">
-                    <User className="h-3 w-3 text-muted-foreground" />
-                    <span className="text-xs text-muted-foreground">
-                      {formatRelativeTime(qa.created_at)}
-                    </span>
+        <div className={`space-y-6 p-4 border rounded-lg ${selectedCitation ? 'h-[800px]' : 'max-h-[600px]'} overflow-y-auto`}>
+          {queries.map((qa) => {
+            // Only show split view if a citation from this specific answer is selected
+            const isThisAnswerSelected = selectedCitation?.queryId === qa.query_id;
+            const citationToShow = isThisAnswerSelected ? selectedCitation.citation : null;
+
+            return (
+              <div key={qa.query_id} className="space-y-4">
+                {/* Question */}
+                <div className="flex items-start gap-3 justify-end">
+                  <div className="flex-1 max-w-[80%]">
+                    <div className="bg-primary text-primary-foreground rounded-lg p-4">
+                      <p className="whitespace-pre-wrap">{qa.question}</p>
+                    </div>
+                    <div className="flex items-center gap-2 mt-1 justify-end">
+                      <User className="h-3 w-3 text-muted-foreground" />
+                      <span className="text-xs text-muted-foreground">
+                        {formatRelativeTime(qa.created_at)}
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Answer */}
-              <div className="bg-muted/50 rounded-lg p-4">
-                <AnswerDisplay answer={qa} caseId={caseId} />
+                {/* Answer - expand when split view is active */}
+                <div className={`bg-muted/50 rounded-lg p-4 ${isThisAnswerSelected ? 'min-h-[700px]' : ''}`}>
+                  <SplitViewPanel
+                    answer={
+                      <AnswerDisplay
+                        answer={qa}
+                        caseId={caseId}
+                        onCitationClick={handleCitationClick(qa.query_id)}
+                      />
+                    }
+                    citation={citationToShow}
+                    onClose={handleCloseSplitView}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
 
           {isPending && (
             <div className="flex items-center gap-2 text-muted-foreground p-4">

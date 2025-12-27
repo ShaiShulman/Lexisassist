@@ -34,6 +34,12 @@ class ParagraphSearchResult:
     text: str
     page_number: int | None
     score: float
+    bbox_x0: float | None = None
+    bbox_y0: float | None = None
+    bbox_x1: float | None = None
+    bbox_y1: float | None = None
+    page_width: float | None = None
+    page_height: float | None = None
 
 
 class SearchService:
@@ -137,6 +143,12 @@ class SearchService:
                 Paragraph.paragraph_index,
                 Paragraph.text,
                 Paragraph.page_number,
+                Paragraph.bbox_x0,
+                Paragraph.bbox_y0,
+                Paragraph.bbox_x1,
+                Paragraph.bbox_y1,
+                Paragraph.page_width,
+                Paragraph.page_height,
                 Paragraph.embedding.cosine_distance(query_embedding).label('distance')
             )
             .join(Document, Paragraph.document_id == Document.id)
@@ -156,7 +168,13 @@ class SearchService:
                 paragraph_index=row.paragraph_index,
                 text=row.text,
                 page_number=row.page_number,
-                score=1.0 - row.distance  # Convert distance to similarity
+                score=1.0 - row.distance,  # Convert distance to similarity
+                bbox_x0=row.bbox_x0,
+                bbox_y0=row.bbox_y0,
+                bbox_x1=row.bbox_x1,
+                bbox_y1=row.bbox_y1,
+                page_width=row.page_width,
+                page_height=row.page_height
             )
             for row in results
         ]
@@ -237,6 +255,12 @@ class SearchService:
                 Paragraph.paragraph_index,
                 Paragraph.text,
                 Paragraph.page_number,
+                Paragraph.bbox_x0,
+                Paragraph.bbox_y0,
+                Paragraph.bbox_x1,
+                Paragraph.bbox_y1,
+                Paragraph.page_width,
+                Paragraph.page_height,
                 func.count(func.distinct(ParagraphEntity.entity_text)).label('match_count'),
                 func.sum(ParagraphEntity.frequency).label('total_frequency'),
                 func.sum(
@@ -258,7 +282,13 @@ class SearchService:
                 Document.original_filename,
                 Paragraph.paragraph_index,
                 Paragraph.text,
-                Paragraph.page_number
+                Paragraph.page_number,
+                Paragraph.bbox_x0,
+                Paragraph.bbox_y0,
+                Paragraph.bbox_x1,
+                Paragraph.bbox_y1,
+                Paragraph.page_width,
+                Paragraph.page_height
             )
             .having(func.count(func.distinct(ParagraphEntity.entity_text)) >= min_entity_matches)
         )
@@ -287,6 +317,12 @@ class SearchService:
                 'paragraph_index': row.paragraph_index,
                 'text': row.text,
                 'page_number': row.page_number,
+                'bbox_x0': row.bbox_x0,
+                'bbox_y0': row.bbox_y0,
+                'bbox_x1': row.bbox_x1,
+                'bbox_y1': row.bbox_y1,
+                'page_width': row.page_width,
+                'page_height': row.page_height,
                 'raw_score': entity_score,
                 'match_count': row.match_count,
                 'person_count': row.person_count or 0,
@@ -317,7 +353,13 @@ class SearchService:
                 paragraph_index=r['paragraph_index'],
                 text=r['text'],
                 page_number=r['page_number'],
-                score=r['score']
+                score=r['score'],
+                bbox_x0=r.get('bbox_x0'),
+                bbox_y0=r.get('bbox_y0'),
+                bbox_x1=r.get('bbox_x1'),
+                bbox_y1=r.get('bbox_y1'),
+                page_width=r.get('page_width'),
+                page_height=r.get('page_height')
             )
             for r in search_results[:top_k]
         ]
@@ -365,6 +407,12 @@ class SearchService:
                 Paragraph.paragraph_index,
                 Paragraph.text,
                 Paragraph.page_number,
+                Paragraph.bbox_x0,
+                Paragraph.bbox_y0,
+                Paragraph.bbox_x1,
+                Paragraph.bbox_y1,
+                Paragraph.page_width,
+                Paragraph.page_height,
                 Paragraph.embedding.cosine_distance(query_embedding).label('distance')
             )
             .join(Document, Paragraph.document_id == Document.id)
@@ -382,7 +430,13 @@ class SearchService:
                 paragraph_index=row.paragraph_index,
                 text=row.text,
                 page_number=row.page_number,
-                score=1.0 - row.distance
+                score=1.0 - row.distance,
+                bbox_x0=row.bbox_x0,
+                bbox_y0=row.bbox_y0,
+                bbox_x1=row.bbox_x1,
+                bbox_y1=row.bbox_y1,
+                page_width=row.page_width,
+                page_height=row.page_height
             )
             for row in results
         ]
@@ -534,7 +588,13 @@ class SearchService:
                                     paragraph_index=para.paragraph_index,
                                     text=para.text,
                                     page_number=para.page_number,
-                                    score=composite_score
+                                    score=composite_score,
+                                    bbox_x0=para.bbox_x0,
+                                    bbox_y0=para.bbox_y0,
+                                    bbox_x1=para.bbox_x1,
+                                    bbox_y1=para.bbox_y1,
+                                    page_width=para.page_width,
+                                    page_height=para.page_height
                                 )
                                 merged_paragraphs.append(merged_para)
                             else:
@@ -553,7 +613,13 @@ class SearchService:
                                     paragraph_index=para.paragraph_index,
                                     text=para.text,
                                     page_number=para.page_number,
-                                    score=para.score * settings.entity_only_boost
+                                    score=para.score * settings.entity_only_boost,
+                                    bbox_x0=para.bbox_x0,
+                                    bbox_y0=para.bbox_y0,
+                                    bbox_x1=para.bbox_x1,
+                                    bbox_y1=para.bbox_y1,
+                                    page_width=para.page_width,
+                                    page_height=para.page_height
                                 )
                                 merged_paragraphs.append(boosted_para)
 

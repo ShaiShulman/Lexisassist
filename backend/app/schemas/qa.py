@@ -14,6 +14,16 @@ class CitationResponse(BaseModel):
     paragraph_id: UUID
     paragraph_index: int
     paragraph_text: str
+    page_number: Optional[int] = None
+
+    # Bounding box coordinates in PDF points (72 DPI)
+    bbox_x0: Optional[float] = None
+    bbox_y0: Optional[float] = None
+    bbox_x1: Optional[float] = None
+    bbox_y1: Optional[float] = None
+    page_width: Optional[float] = None
+    page_height: Optional[float] = None
+
     similarity_score: float
     citation_order: int
 

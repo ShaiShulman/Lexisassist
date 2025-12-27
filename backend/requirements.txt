@@ -24,10 +24,12 @@ cryptography==46.0.3
 pytesseract==0.3.10
 PyMuPDF==1.24.14
 Pillow==11.1.0
+docx2pdf==0.1.8  # DOCX to PDF conversion (Windows only)
+reportlab==4.0.7  # XLSX to PDF conversion
 
 # NER (Named Entity Recognition)
-spacy==3.7.2
-en-core-web-md @ https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.7.1/en_core_web_md-3.7.1-py3-none-any.whl
+# spacy==3.7.2
+# en-core-web-md @ https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.7.1/en_core_web_md-3.7.1-py3-none-any.whl
 
 # Utilities
 python-dotenv==1.0.0

@@ -146,6 +146,15 @@ class Paragraph(Base):
     paragraph_index: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Bounding box coordinates in PDF points (72 DPI)
+    bbox_x0: Mapped[float | None] = mapped_column(Float, nullable=True)  # Left edge
+    bbox_y0: Mapped[float | None] = mapped_column(Float, nullable=True)  # Bottom edge
+    bbox_x1: Mapped[float | None] = mapped_column(Float, nullable=True)  # Right edge
+    bbox_y1: Mapped[float | None] = mapped_column(Float, nullable=True)  # Top edge
+    page_width: Mapped[float | None] = mapped_column(Float, nullable=True)  # For normalization
+    page_height: Mapped[float | None] = mapped_column(Float, nullable=True)  # For normalization
+
     embedding: Mapped[Vector] = mapped_column(Vector(1536), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, nullable=False

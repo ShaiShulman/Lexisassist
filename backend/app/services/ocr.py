@@ -1,8 +1,9 @@
 """OCR service for extracting text from scanned PDFs."""
 import logging
 import io
-from typing import Optional
+from typing import Optional, List
 from pathlib import Path
+from dataclasses import dataclass
 
 # Optional imports - OCR features require these dependencies
 try:
@@ -23,6 +24,27 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 settings = get_settings()
+
+
+@dataclass
+class BoundingBox:
+    """Bounding box coordinates for text in PDF points (72 DPI)."""
+    x0: float  # Left edge
+    y0: float  # Bottom edge (PDF coordinates)
+    x1: float  # Right edge
+    y1: float  # Top edge (PDF coordinates)
+    text: str
+    confidence: int
+
+
+@dataclass
+class OCRResult:
+    """Result from OCR extraction including text and bounding boxes."""
+    text: str
+    page_number: int
+    page_width: float
+    page_height: float
+    bounding_boxes: List[BoundingBox]
 
 
 class OCRService:
@@ -233,7 +255,7 @@ class OCRService:
 
     def extract_text_from_scanned_pdf(self, pdf_path: str) -> str:
         """
-        Extract text from a scanned PDF using OCR.
+        Extract text from a scanned PDF using OCR (legacy method).
 
         Args:
             pdf_path: Path to PDF file
@@ -241,10 +263,29 @@ class OCRService:
         Returns:
             Combined OCR text from all pages
         """
+        ocr_results = self.extract_text_with_bboxes(pdf_path)
+        all_text = []
+
+        for result in ocr_results:
+            all_text.append(f"\n--- Page {result.page_number + 1} ---\n")
+            all_text.append(result.text)
+
+        return "\n".join(all_text)
+
+    def extract_text_with_bboxes(self, pdf_path: str) -> List[OCRResult]:
+        """
+        Extract text and bounding boxes from a scanned PDF using OCR.
+
+        Args:
+            pdf_path: Path to PDF file
+
+        Returns:
+            List of OCRResult objects (one per page) with text and bounding boxes
+        """
         if not OCR_DEPENDENCIES_AVAILABLE:
             raise RuntimeError("OCR dependencies not available. Install pytesseract, PyMuPDF, and Pillow.")
 
-        logger.info(f"Starting OCR extraction from: {pdf_path}")
+        logger.info(f"Starting OCR extraction with bounding boxes from: {pdf_path}")
         logger.debug(f"OCR config: DPI={self.dpi}, langs={self.languages}, threshold={self.confidence_threshold}%")
 
         try:
@@ -252,18 +293,25 @@ class OCRService:
             doc = fitz.open(pdf_path)
             total_pages = len(doc)
             logger.info(f"PDF opened: {total_pages} pages")
-            all_text = []
+            ocr_results = []
 
             for page_num in range(total_pages):
                 logger.debug(f"[OCR Page {page_num + 1}/{total_pages}] Starting...")
                 page = doc[page_num]
 
+                # Get PDF page dimensions (in points, 72 DPI)
+                page_rect = page.rect
+                page_width_pts = page_rect.width
+                page_height_pts = page_rect.height
+
                 # Render page to image at specified DPI
                 logger.debug(f"[OCR Page {page_num + 1}] Rendering at {self.dpi} DPI...")
-                zoom = self.dpi / 72
+                zoom = self.dpi / 72  # Convert to zoom factor
                 mat = fitz.Matrix(zoom, zoom)
                 pix = page.get_pixmap(matrix=mat)
-                logger.debug(f"[OCR Page {page_num + 1}] Rendered: {pix.width}x{pix.height} pixels")
+                img_width_px = pix.width
+                img_height_px = pix.height
+                logger.debug(f"[OCR Page {page_num + 1}] Rendered: {img_width_px}x{img_height_px} pixels")
 
                 # Convert pixmap to PIL Image
                 logger.debug(f"[OCR Page {page_num + 1}] Converting to PIL Image...")
@@ -271,27 +319,76 @@ class OCRService:
                 image = Image.open(io.BytesIO(img_data))
                 logger.debug(f"[OCR Page {page_num + 1}] Image ready, starting Tesseract OCR...")
 
-                # Perform OCR
-                page_text = self.ocr_image(image)
-                logger.debug(f"[OCR Page {page_num + 1}] Tesseract completed")
+                # Perform OCR with bounding box data
+                data = pytesseract.image_to_data(
+                    image,
+                    lang=self.languages,
+                    output_type=pytesseract.Output.DICT
+                )
 
-                if page_text:
-                    # Add page marker
-                    all_text.append(f"\n--- Page {page_num + 1} ---\n")
-                    all_text.append(page_text)
-                    logger.debug(f"Extracted {len(page_text)} chars from page {page_num + 1}")
-                else:
-                    logger.warning(f"No text extracted from page {page_num + 1}")
+                # Extract text
+                page_text_words = []
+                bounding_boxes = []
+
+                # Process each detected word
+                for i in range(len(data['text'])):
+                    conf = int(data['conf'][i])
+                    text = data['text'][i].strip()
+
+                    # Skip empty text or low confidence
+                    if not text or conf < self.confidence_threshold:
+                        continue
+
+                    page_text_words.append(text)
+
+                    # Get bounding box in image coordinates (pixels, top-left origin)
+                    x_px = data['left'][i]
+                    y_px = data['top'][i]
+                    w_px = data['width'][i]
+                    h_px = data['height'][i]
+
+                    # Convert to PDF coordinates (points, bottom-left origin)
+                    # Scale from pixels to points
+                    scale_x = page_width_pts / img_width_px
+                    scale_y = page_height_pts / img_height_px
+
+                    x0_pts = x_px * scale_x
+                    y1_pts = page_height_pts - (y_px * scale_y)  # Flip Y axis
+                    x1_pts = (x_px + w_px) * scale_x
+                    y0_pts = page_height_pts - ((y_px + h_px) * scale_y)  # Flip Y axis
+
+                    bbox = BoundingBox(
+                        x0=x0_pts,
+                        y0=y0_pts,
+                        x1=x1_pts,
+                        y1=y1_pts,
+                        text=text,
+                        confidence=conf
+                    )
+                    bounding_boxes.append(bbox)
+
+                page_text = " ".join(page_text_words)
+                logger.debug(f"[OCR Page {page_num + 1}] Extracted {len(page_text)} chars, {len(bounding_boxes)} bboxes")
+
+                result = OCRResult(
+                    text=page_text,
+                    page_number=page_num,
+                    page_width=page_width_pts,
+                    page_height=page_height_pts,
+                    bounding_boxes=bounding_boxes
+                )
+                ocr_results.append(result)
 
             doc.close()
 
-            combined_text = "\n".join(all_text)
+            total_chars = sum(len(r.text) for r in ocr_results)
+            total_boxes = sum(len(r.bounding_boxes) for r in ocr_results)
             logger.info(
-                f"OCR extraction complete: {len(combined_text)} total characters from "
-                f"{total_pages} pages"
+                f"OCR extraction complete: {total_chars} total characters, "
+                f"{total_boxes} bounding boxes from {total_pages} pages"
             )
 
-            return combined_text
+            return ocr_results
 
         except Exception as e:
             logger.error(f"Error extracting text from scanned PDF: {e}", exc_info=True)

@@ -1,9 +1,11 @@
 """Document management API endpoints."""
 import logging
+import os
 from uuid import UUID
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.session import get_db
@@ -30,9 +32,9 @@ router = APIRouter()
 @router.post("/cases/{case_id}/documents/upload", response_model=list[DocumentUploadResponse], status_code=status.HTTP_201_CREATED)
 async def upload_documents(
     case_id: UUID,
-    files: list[UploadFile] = File(..., description="Document files to upload (supports multiple)"),
-    background_tasks: BackgroundTasks = None,
-    db: Session = Depends(get_db)
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    files: list[UploadFile] = File(..., description="Document files to upload (supports multiple)")
 ):
     """
     Upload one or more documents to a case.
@@ -126,8 +128,8 @@ async def upload_documents(
             logger.info(f"Created document {document.id} for case {case_id}: {file.filename}")
 
             # Queue background processing (creates its own DB session)
-            if background_tasks:
-                background_tasks.add_task(process_document, document.id)
+            background_tasks.add_task(process_document, document.id)
+            logger.info(f"Queued background processing for document {document.id}")
 
             results.append(DocumentUploadResponse(
                 id=document.id,
@@ -252,6 +254,56 @@ def get_document(
         ]
 
     return response
+
+
+@router.get("/documents/{document_id}/pdf")
+def get_document_pdf(
+    document_id: UUID,
+    db: Session = Depends(get_db)
+):
+    """
+    Serve PDF file for viewing.
+
+    Returns the PDF file for browser viewing or download.
+    All documents are stored as PDFs after processing.
+    """
+    # Get document from database
+    document = db.query(Document).filter(Document.id == document_id).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document {document_id} not found"
+        )
+
+    # Only serve PDF files
+    if document.file_type != 'pdf':
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Document is not a PDF (type: {document.file_type})"
+        )
+
+    # Build full file path
+    file_storage = get_file_storage()
+    pdf_path = file_storage.get_absolute_path(document.storage_path)
+
+    if not os.path.exists(str(pdf_path)):
+        logger.error(f"PDF file not found on disk: {pdf_path}")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="PDF file not found on server"
+        )
+
+    # Return PDF file for inline viewing
+    return FileResponse(
+        path=str(pdf_path),
+        media_type='application/pdf',
+        headers={
+            'Content-Disposition': 'inline',
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'no-cache'
+        }
+    )
 
 
 @router.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

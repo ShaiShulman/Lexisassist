@@ -27,6 +27,13 @@ class Citation:
     paragraph_id: UUID
     paragraph_index: int
     paragraph_text: str
+    page_number: int | None
+    bbox_x0: float | None
+    bbox_y0: float | None
+    bbox_x1: float | None
+    bbox_y1: float | None
+    page_width: float | None
+    page_height: float | None
     similarity_score: float
 
 
@@ -282,6 +289,13 @@ Please answer the question based ONLY on the provided context. Remember to cite 
                         paragraph_id=result.paragraph_id,
                         paragraph_index=result.paragraph_index,
                         paragraph_text=result.text,
+                        page_number=result.page_number,
+                        bbox_x0=result.bbox_x0,
+                        bbox_y0=result.bbox_y0,
+                        bbox_x1=result.bbox_x1,
+                        bbox_y1=result.bbox_y1,
+                        page_width=result.page_width,
+                        page_height=result.page_height,
                         similarity_score=result.score
                     ))
                     seen_paragraphs.add(result.paragraph_id)
@@ -297,6 +311,13 @@ Please answer the question based ONLY on the provided context. Remember to cite 
                     paragraph_id=result.paragraph_id,
                     paragraph_index=result.paragraph_index,
                     paragraph_text=result.text,
+                    page_number=result.page_number,
+                    bbox_x0=result.bbox_x0,
+                    bbox_y0=result.bbox_y0,
+                    bbox_x1=result.bbox_x1,
+                    bbox_y1=result.bbox_y1,
+                    page_width=result.page_width,
+                    page_height=result.page_height,
                     similarity_score=result.score
                 ))
 
